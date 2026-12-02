@@ -1,5 +1,7 @@
 import { Guild, PermissionFlagsBits, TextChannel } from "discord.js";
-import { db } from "../prisma/db.js";
+import { eq } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { guildSettings } from "../db/schema.js";
 import { logger } from "../libs/logger.js";
 import { Embed, Accent } from "../base/functions/embed.js";
 
@@ -19,9 +21,9 @@ export interface AuditEntry {
 }
 
 export async function getLogChannel(guild: Guild): Promise<TextChannel | null> {
-  const settings = await db.orm.public.GuildSetting.where({
-    gid: guild.id,
-  }).first();
+  const settings = await db.query.guildSettings.findFirst({
+    where: eq(guildSettings.gid, guild.id),
+  });
   if (!settings?.logChannelId) return null;
 
   const channel = guild.channels.cache.get(settings.logChannelId) as

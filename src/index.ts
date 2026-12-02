@@ -22,9 +22,9 @@ process.on("uncaughtException", (error) => {
   );
 });
 
-if (!fs.existsSync(path.join(__dirname, "prisma", "contract.json"))) {
-  logger.fatal(`No emitted prisma contract could be found at ${__dirname}, to generate run ${chalk.bold("bun run prisma:generate")}.`)
-  throw new Error(`No prisma contract found`)
+if (!fs.existsSync(path.join(__dirname, "commands"))) {
+  logger.fatal(`No commands directory found at ${__dirname}`);
+  throw new Error("No commands directory found");
 }
 
 process.on("unhandledRejection", (reason) => {

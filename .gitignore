@@ -2,10 +2,8 @@
 /dist
 .env
 
-# Emitted Prisma 8 contract artifacts, generated from src/prisma/contract.prisma
-# by `bun run prisma:generate`.
-src/prisma/contract.json
-src/prisma/contract.d.ts
+# Local SQLite database (WAL/SHM files included)
+/data
 
 src/commands/*.test.ts
 src/events/*.test.ts

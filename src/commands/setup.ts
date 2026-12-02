@@ -7,7 +7,9 @@ import {
   ContainerBuilder,
 } from "discord.js";
 import { Command } from "../base/classes/command.js";
-import { db } from "../prisma/db.js";
+import { eq } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { guildSettings } from "../db/schema.js";
 import { SystemColors } from "../libs/colors.js";
 
 export default new Command({
@@ -17,9 +19,9 @@ export default new Command({
   async execute(interaction) {
     if (!interaction.guild) return;
 
-    const serversetup = await db.orm.public.GuildSetting.where({
-            gid: interaction.guild.id
-    }).first();
+    const serversetup = await db.query.guildSettings.findFirst({
+      where: eq(guildSettings.gid, interaction.guild.id),
+    });
 
     if (serversetup) {
       const container = new ContainerBuilder().setAccentColor(SystemColors.main)

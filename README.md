@@ -97,7 +97,6 @@ Self-host Boostify for full control and customization.
 ## Required
 
 - [Bun](https://bun.sh) 1.2+
-- PostgreSQL
 - Git
 - Discord Bot Token
 
@@ -106,6 +105,9 @@ Self-host Boostify for full control and customization.
 - Docker
 - PM2
 - Reverse Proxy (Nginx/Caddy)
+
+> Boostify stores its data in a local SQLite file (via Bun's built-in
+> `bun:sqlite` and Drizzle ORM). There is no database server to install.
 
 ---
 
@@ -144,7 +146,8 @@ GREET_CHANNEL_ID=
 LOG_CHANNEL_ID=
 MASTER_GUILD=
 
-DATABASE_URL=postgresql://user:password@localhost:5432/boostify
+# Optional: where the SQLite file lives (defaults to ./data/boostify.db)
+DATABASE_PATH=
 ```
 
 > [!WARNING]
@@ -154,60 +157,36 @@ DATABASE_URL=postgresql://user:password@localhost:5432/boostify
 
 # Database Setup
 
-Boostify describes its schema with a **Prisma 8 data contract**, the single
-source of truth in [`src/prisma/contract.prisma`](src/prisma/contract.prisma).
-The contract is compiled into a runtime artifact and a type declaration, and the
-live database is verified against it.
+Boostify uses **SQLite** through Bun's built-in `bun:sqlite` driver and
+[Drizzle ORM](https://orm.drizzle.team). The schema lives in
+[`src/db/schema.ts`](src/db/schema.ts) and migrations are committed in
+[`drizzle/`](drizzle).
 
-## 1. Emit the contract
+No database server is required: the file is created automatically on first
+start, and pending migrations are applied automatically every time the bot
+boots.
 
-```bash
-bun run prisma:generate
-```
+## Changing the schema later
 
-This writes `src/prisma/contract.json` (runtime) and `src/prisma/contract.d.ts`
-(types). Run it before `bun run build` — the build copies the emitted contract
-into `dist/`.
-
-## 2. Set up the database
-
-An **empty** database is created from the contract:
+Edit `src/db/schema.ts`, then generate and apply a migration:
 
 ```bash
-bunx prisma db init --db "$DATABASE_URL"
+bun run db:generate   # writes a new SQL file to drizzle/
+bun run db:migrate    # applies pending migrations without starting the bot
 ```
 
-An **existing** database is *adopted*: `db sign` verifies the live schema
-against the contract and records the contract in the database's marker table.
-It changes no schema and no data, and refuses to sign a database that
-disagrees with the contract.
+For quick local iteration you can also push the schema directly (no migration
+file):
 
 ```bash
-bunx prisma db sign --db "$DATABASE_URL" --no-advance-ref
+bun run db:push
 ```
 
-> [!NOTE]
-> `--no-advance-ref` keeps the command from writing to the migration
-> directory in `migrations/`. Drop it when you want the signed contract
-> checkpointed into the repository's migration history.
-
-To check that the database and the contract agree:
+Inspect the database with Drizzle Studio:
 
 ```bash
-bunx prisma db verify --db "$DATABASE_URL"
+bun run db:studio
 ```
-
-## 3. Changing the schema later
-
-Edit `src/prisma/contract.prisma`, emit it, then plan and apply a migration:
-
-```bash
-bun run prisma:generate
-bunx prisma migration plan   # offline: derives the migration package from contract changes
-bunx prisma db migrate --db "$DATABASE_URL"
-```
-
-The migration packages and the signed baseline live in `migrations/`.
 
 ---
 
@@ -222,11 +201,13 @@ bun run dev
 ## Production
 
 ```bash
-bun run prisma:generate
+bun install
 bun run build
 
 bun run start
 ```
+
+`bun run start` applies pending migrations before the bot connects.
 
 ---
 
@@ -251,59 +232,45 @@ docker run -d \
 
 ## Run with Docker Compose (recommended)
 
-A `docker-compose.yml` is included — it runs the bot **and** a local PostgreSQL
-database, with the schema created from the data contract on startup:
+A `docker-compose.yml` is included — it runs the bot with a SQLite database on
+a named volume, and applies pending migrations on startup:
 
 ```bash
 cp .env.example .env   # fill in BOT_TOKEN, CLIENT_ID, etc.
 docker compose up -d
 ```
 
-The bot image is pulled from `ghcr.io/teamboostify/boostify:latest` (built
-automatically by the `build-and-push` GitHub Actions workflow on every push to
-`main`). If the image isn't available locally yet, Compose builds it from the
-`Dockerfile` instead. To build it yourself and skip the pull:
+### Local image vs. published image
+
+The image source is controlled by `IMG` in `.env`:
 
 ```bash
-docker compose build
-docker compose up -d
+# Build the current checkout locally and run it as `local:latest`
+IMG=local docker compose up -d --build
+
+# Use the published image (default)
+IMG=ghcr.io/teamboostify/boostify:latest docker compose up -d
 ```
 
-### Using an external / managed database
+The published image is built automatically by the `build-and-push` GitHub
+Actions workflow on every push to `main`.
 
-Already have a Postgres somewhere (Neon, Supabase, Railway, your VPS, ...)?
-Point the bot at it instead of running the bundled one:
+### Backing up the database
+
+The SQLite file (`/app/data/boostify.db`) lives on the `bot-data` volume:
 
 ```bash
-# .env
-COMPOSE_PROFILES=          # <-- remove/blank "local-db" so the bundled db doesn't start
-DATABASE_URL=postgresql://user:password@your-host:5432/boostify
+docker compose exec bot sh -c 'cp /app/data/boostify.db /app/data/backup.db'
+docker compose cp bot:/app/data/backup.db ./boostify-backup.db
 ```
-
-```bash
-docker compose up -d
-```
-
-The bundled `db` service is gated behind the `local-db` profile — with it off,
-Compose only starts the bot, and `DATABASE_URL` from your `.env` is passed
-straight through. Note that the container still runs `prisma db init` on
-startup to bring the database in line with the contract, so make sure the DB
-user has rights to do that (or run `bunx prisma db init --db "$DATABASE_URL"`
-yourself beforehand).
-
-> Inside Docker, `localhost` refers to the container itself — always use a
-> hostname your container can reach (no `localhost`) for external databases.
 
 Useful commands:
 
 ```bash
 docker compose logs -f bot   # tail bot logs
-docker compose down           # stop everything
+docker compose down           # stop everything (data is kept)
 docker compose down -v        # stop and wipe the database volume
 ```
-
-> With the bundled database, Compose wires `DATABASE_URL` to the `db` service
-> for you — no need to set it manually.
 
 ---
 
@@ -314,7 +281,6 @@ For the best production experience:
 - Docker
 - PM2
 - Linux VPS
-- Managed PostgreSQL
 - Reverse Proxy (Nginx or Caddy)
 
 ---

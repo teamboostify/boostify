@@ -26,9 +26,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Emit Prisma contract
-        run: bunx prisma contract emit
-
       - name: Typecheck
         run: bunx tsc --noEmit
 

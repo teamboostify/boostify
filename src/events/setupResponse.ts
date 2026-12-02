@@ -6,8 +6,9 @@ import {
   Interaction,
   MessageFlags
 } from "discord.js";
-import { db } from "../prisma/db.js";
-import { upsertOnUniqueIndex } from "../prisma/upsert.js";
+import { db } from "../db/index.js";
+import { guildSettings } from "../db/schema.js";
+import { eq } from "drizzle-orm";
 import { SystemColors } from "../libs/colors.js";
 import { DiscordClient } from "../base/types/discord.js";
 
@@ -20,7 +21,9 @@ export default {
     const boostchannel = interaction.fields.getSelectedChannels('boostchannel', true, [ChannelType.GuildText, ChannelType.GuildAnnouncement]);
     const logsChannel = interaction.fields.getSelectedChannels('logs', true, [ChannelType.GuildText]);
 
-    const setup = await db.orm.public.GuildSetting.where({ gid: interaction.guild.id }).first()
+    const setup = await db.query.guildSettings.findFirst({
+      where: eq(guildSettings.gid, interaction.guild.id),
+    });
 
     const boostChannelId = boostchannel.first()
     const logChannelId = logsChannel.first()
@@ -29,19 +32,21 @@ export default {
       return interaction.reply({ content: 'Please select both channels.', ephemeral: true });
     }
 
-    await upsertOnUniqueIndex(db.orm.public.GuildSetting, {
-      create: {
-        uid: crypto.randomUUID(),
+    await db
+      .insert(guildSettings)
+      .values({
         gid: interaction.guild.id,
         greetChannelId: boostChannelId.id,
-        logChannelId: logChannelId.id
-      },
-      update: {
-        greetChannelId: boostChannelId.id,
-        logChannelId: logChannelId.id
-      },
-      conflictOn: { gid: interaction.guild.id }
-    });
+        logChannelId: logChannelId.id,
+      })
+      .onConflictDoUpdate({
+        target: guildSettings.gid,
+        set: {
+          greetChannelId: boostChannelId.id,
+          logChannelId: logChannelId.id,
+        },
+      })
+      .run();
 
     const container = new ContainerBuilder()
     .setAccentColor(SystemColors.main)

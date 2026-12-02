@@ -17,21 +17,12 @@ import {
   patchCustomRoleStoredName,
 } from "./boosterService.js";
 import { auditLog } from "./auditService.js";
-import { db } from "../prisma/db.js";
+import { eq } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { guilds, type LevelRoleConfig } from "../db/schema.js";
 import { logger } from "../libs/logger.js";
 
-/**
- * A level-role entry as stored in the `Guild.levelRoles` JSON column.
- *
- * Declared as a type alias rather than an interface on purpose: a type alias
- * gets an implicit index signature, so it satisfies the JSON value type the
- * `jsonb` column accepts without a cast.
- */
-export type LevelRoleConfig = {
-  minBoosts: number;
-  discordRoleId: string;
-  name?: string;
-};
+export type { LevelRoleConfig } from "../db/schema.js";
 
 export interface StyleTiers {
   gradientMinBoosts: number;
@@ -62,28 +53,29 @@ function isLevelRoleConfig(value: unknown): value is LevelRoleConfig {
 export async function getLevelRoleConfig(
   discordGuildId: string
 ): Promise<LevelRoleConfig[]> {
-  const guild = await db.orm.public.Guild.where({
-    discordId: discordGuildId,
-  }).first();
+  const guild = await db.query.guilds.findFirst({
+    where: eq(guilds.discordId, discordGuildId),
+  });
   const raw = guild?.levelRoles;
   if (!Array.isArray(raw)) return [];
-  const list = raw as unknown[];
-  return list.filter(isLevelRoleConfig);
+  return raw.filter(isLevelRoleConfig);
 }
 
 export async function setLevelRoleConfig(
   discordGuildId: string,
-  config: LevelRoleConfig[]
+  config: LevelRoleConfig[],
 ): Promise<void> {
-  await db.orm.public.Guild.where({ discordId: discordGuildId }).update({
-    levelRoles: config,
-  });
+  await db
+    .update(guilds)
+    .set({ levelRoles: config })
+    .where(eq(guilds.discordId, discordGuildId))
+    .run();
 }
 
 export async function getStyleTiers(discordGuildId: string): Promise<StyleTiers> {
-  const guild = await db.orm.public.Guild.where({
-    discordId: discordGuildId,
-  }).first();
+  const guild = await db.query.guilds.findFirst({
+    where: eq(guilds.discordId, discordGuildId),
+  });
   return {
     gradientMinBoosts: guild?.gradientMinBoosts ?? 2,
     holographicMinBoosts: guild?.holographicMinBoosts ?? 3,

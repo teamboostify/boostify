@@ -7,7 +7,7 @@ const envSchema = z.object({
   GUILD_ID: z.string().optional(),
   GREET_CHANNEL_ID: z.string().optional(),
   LOG_CHANNEL_ID: z.string().optional(),
-  DATABASE_URL: z.string().min(1),
+  DATABASE_PATH: z.string().optional(),
   MASTER_GUILD: z.string().optional()
 });
 

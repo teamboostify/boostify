@@ -1,32 +1,55 @@
 import { ChatInputCommandInteraction } from "discord.js";
-import { db } from "../prisma/db.js";
-import { upsertOnUniqueIndex } from "../prisma/upsert.js";
-import type { Models } from "../prisma/contract.js";
-import type { Shape } from "@prisma/orm-postgres/family-contract/types";
-import { toTimestampString } from "../libs/timestamps.js";
+import { and, eq, sum } from "drizzle-orm";
+import { db } from "../db/index.js";
+import {
+  boosters,
+  customRoles,
+  guilds,
+  type Booster,
+  type CustomRole,
+} from "../db/schema.js";
 
-type BoosterWithRole = Shape<Models.public_Booster, { "+": "customRole" }>;
+export type BoosterWithRole = Booster & {
+  customRole: CustomRole | null;
+};
 
 export interface BoosterResult {
   success: boolean;
   data: BoosterWithRole | null;
 }
 
+async function findGuildByDiscordId(discordId: string) {
+  return db.query.guilds.findFirst({
+    where: eq(guilds.discordId, discordId),
+  });
+}
+
+async function findBoosterWithRole(userId: string, guildId: string) {
+  return db.query.boosters.findFirst({
+    where: and(eq(boosters.userId, userId), eq(boosters.guildId, guildId)),
+    with: { customRole: true },
+  });
+}
+
 export async function ensureGuild(
   discordId: string,
   name: string,
-  iconUrl?: string | null
+  iconUrl?: string | null,
 ) {
-  return upsertOnUniqueIndex(db.orm.public.Guild, {
-    create: { discordId, name, iconUrl },
-    update: { name, iconUrl },
-    conflictOn: { discordId },
-  });
+  return db
+    .insert(guilds)
+    .values({ discordId, name, iconUrl: iconUrl ?? null })
+    .onConflictDoUpdate({
+      target: guilds.discordId,
+      set: { name, iconUrl: iconUrl ?? null },
+    })
+    .returning()
+    .get();
 }
 
 export async function getBooster(
   userId: string,
-  interaction: ChatInputCommandInteraction
+  interaction: ChatInputCommandInteraction,
 ): Promise<BoosterResult | null> {
   const resolvedGuild = await interaction.guild?.fetch();
   if (!resolvedGuild) return null;
@@ -34,219 +57,225 @@ export async function getBooster(
   const guild = await ensureGuild(
     resolvedGuild.id,
     resolvedGuild.name,
-    resolvedGuild.iconURL()
+    resolvedGuild.iconURL(),
   );
 
-  const data = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  })
-    .include("customRole")
-    .first();
+  const data = await findBoosterWithRole(userId, guild.id);
 
-  return { success: true, data };
+  return { success: true, data: data ?? null };
 }
 
 export async function ensureBoosterWhileBoosting(
   userId: string,
   guildDiscordId: string,
   guildName: string,
-  guildIconUrl?: string | null
+  guildIconUrl?: string | null,
 ): Promise<BoosterWithRole> {
   const guild = await ensureGuild(guildDiscordId, guildName, guildIconUrl);
-  const existing = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  })
-    .include("customRole")
-    .first();
+  const existing = await findBoosterWithRole(userId, guild.id);
 
   if (existing) {
     if (!existing.active) {
-      const reactivated = await db.orm.public.Booster.where({ id: existing.id })
-        .include("customRole")
-        .update({ active: true });
-      return reactivated ?? existing;
+      await db
+        .update(boosters)
+        .set({ active: true })
+        .where(eq(boosters.id, existing.id))
+        .run();
+      return { ...existing, active: true };
     }
     return existing;
   }
 
-  return db.orm.public.Booster.include("customRole").create({
-    userId,
-    guildId: guild.id,
-    active: true,
-    boostCounts: 0,
-  });
+  const created = await db
+    .insert(boosters)
+    .values({
+      userId,
+      guildId: guild.id,
+      active: true,
+      boostCounts: 0,
+    })
+    .returning()
+    .get();
+
+  return { ...created, customRole: null };
 }
 
 export async function scheduleCustomRoleDeletionAfterGrace(
   userId: string,
-  guildDiscordId: string
+  guildDiscordId: string,
 ): Promise<void> {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return;
 
-  const booster = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  })
-    .include("customRole")
-    .first();
+  const booster = await findBoosterWithRole(userId, guild.id);
   if (!booster?.customRole) return;
 
   const graceMs = 3 * 24 * 60 * 60 * 1000;
-  await db.orm.public.CustomRole.where({ id: booster.customRole.id }).update({
-    deleteScheduledAt: toTimestampString(new Date(Date.now() + graceMs)),
-  });
+  await db
+    .update(customRoles)
+    .set({ deleteScheduledAt: new Date(Date.now() + graceMs) })
+    .where(eq(customRoles.id, booster.customRole.id))
+    .run();
 }
 
-export async function clearPendingCustomRoleDeletion(boosterId: string): Promise<void> {
-  const role = await db.orm.public.CustomRole.where({ boosterId }).first();
+export async function clearPendingCustomRoleDeletion(
+  boosterId: string,
+): Promise<void> {
+  const role = await db.query.customRoles.findFirst({
+    where: eq(customRoles.boosterId, boosterId),
+  });
   if (!role?.deleteScheduledAt) return;
 
-  await db.orm.public.CustomRole.where({ id: role.id }).update({
-    deleteScheduledAt: null,
-  });
+  await db
+    .update(customRoles)
+    .set({ deleteScheduledAt: null })
+    .where(eq(customRoles.id, role.id))
+    .run();
 }
 
 export async function patchCustomRoleStoredName(
   userId: string,
   guildDiscordId: string,
-  name: string
+  name: string,
 ): Promise<void> {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return;
 
-  const booster = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  })
-    .include("customRole")
-    .first();
+  const booster = await findBoosterWithRole(userId, guild.id);
   if (!booster?.customRole) return;
 
-  await db.orm.public.CustomRole.where({ id: booster.customRole.id }).update({
-    name,
-  });
+  await db
+    .update(customRoles)
+    .set({ name })
+    .where(eq(customRoles.id, booster.customRole.id))
+    .run();
 }
 
 export async function getAllBoosters(guildDiscordId: string) {
-  return await db.orm.public.Booster.where((b) =>
-    b.guild.some((g) => g.discordId.eq(guildDiscordId))
-  )
-    .include("customRole")
-    .all();
+  const guild = await findGuildByDiscordId(guildDiscordId);
+  if (!guild) return [];
+
+  return db.query.boosters.findMany({
+    where: eq(boosters.guildId, guild.id),
+    with: { customRole: true },
+  });
 }
 
 export async function getActiveBoosters(guildDiscordId: string) {
-  return await db.orm.public.Booster.where((b) =>
-    b.guild.some((g) => g.discordId.eq(guildDiscordId))
-  )
-    .where((b) => b.active.eq(true))
-    .include("customRole")
-    .all();
+  const guild = await findGuildByDiscordId(guildDiscordId);
+  if (!guild) return [];
+
+  return db.query.boosters.findMany({
+    where: and(eq(boosters.guildId, guild.id), eq(boosters.active, true)),
+    with: { customRole: true },
+  });
 }
 
 export async function getTotalBoosts(guildDiscordId: string): Promise<number> {
-  const result = await db.orm.public.Booster.where((b) =>
-    b.guild.some((g) => g.discordId.eq(guildDiscordId))
-  ).aggregate((a) => ({ total: a.sum("boostCounts") }));
+  const guild = await findGuildByDiscordId(guildDiscordId);
+  if (!guild) return 0;
 
-  return result.total ?? 0;
+  const result = db
+    .select({ total: sum(boosters.boostCounts) })
+    .from(boosters)
+    .where(eq(boosters.guildId, guild.id))
+    .get();
+
+  return result?.total ? Number(result.total) : 0;
 }
 
 export async function registerBoost(
   userId: string,
   guildDiscordId: string,
   guildName: string,
-  guildIconUrl?: string | null
+  guildIconUrl?: string | null,
 ) {
   const guild = await ensureGuild(guildDiscordId, guildName, guildIconUrl);
 
-  const existing = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  }).first();
+  const existing = await findBoosterWithRole(userId, guild.id);
 
   if (existing) {
-    return db.orm.public.Booster.where({ id: existing.id })
-      .include("customRole")
-      .update({
+    const updated = await db
+      .update(boosters)
+      .set({
         active: true,
         boostCounts: (existing.boostCounts ?? 0) + 1,
-        boostedAt: toTimestampString(new Date()),
-      });
+        boostedAt: new Date(),
+      })
+      .where(eq(boosters.id, existing.id))
+      .returning()
+      .get();
+
+    return { ...updated, customRole: existing.customRole };
   }
 
-  return db.orm.public.Booster.include("customRole").create({
-    userId,
-    guildId: guild.id,
-    active: true,
-    boostCounts: 1,
-  });
+  const created = await db
+    .insert(boosters)
+    .values({
+      userId,
+      guildId: guild.id,
+      active: true,
+      boostCounts: 1,
+    })
+    .returning()
+    .get();
+
+  return { ...created, customRole: null };
 }
 
 export async function removeBoost(userId: string, guildDiscordId: string) {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return null;
 
-  const existing = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  }).first();
+  const existing = await findBoosterWithRole(userId, guild.id);
   if (!existing) return null;
 
-  return db.orm.public.Booster.where({ id: existing.id })
-    .include("customRole")
-    .update({ active: false });
+  const updated = await db
+    .update(boosters)
+    .set({ active: false })
+    .where(eq(boosters.id, existing.id))
+    .returning()
+    .get();
+
+  return { ...updated, customRole: existing.customRole };
 }
 
 export async function addBoostCount(
   userId: string,
   guildDiscordId: string,
-  amount: number
+  amount: number,
 ) {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return null;
 
-  const existing = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  }).first();
+  const existing = await findBoosterWithRole(userId, guild.id);
   if (!existing) return null;
 
-  return db.orm.public.Booster.where({ id: existing.id }).update({
-    boostCounts: (existing.boostCounts ?? 0) + amount,
-  });
+  return db
+    .update(boosters)
+    .set({ boostCounts: (existing.boostCounts ?? 0) + amount })
+    .where(eq(boosters.id, existing.id))
+    .returning()
+    .get();
 }
 
 export async function removeBoostCount(
   userId: string,
   guildDiscordId: string,
-  amount: number
+  amount: number,
 ) {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return null;
 
-  const booster = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  }).first();
+  const booster = await findBoosterWithRole(userId, guild.id);
   if (!booster) return null;
 
-  return db.orm.public.Booster.where({ id: booster.id }).update({
-    boostCounts: Math.max(0, (booster.boostCounts ?? 0) - amount),
-  });
+  return db
+    .update(boosters)
+    .set({ boostCounts: Math.max(0, (booster.boostCounts ?? 0) - amount) })
+    .where(eq(boosters.id, booster.id))
+    .returning()
+    .get();
 }
 
 export interface CustomRoleData {
@@ -261,66 +290,66 @@ export async function setCustomRole(
   userId: string,
   guildDiscordId: string,
   discordRoleId: string | null,
-  data?: CustomRoleData
+  data?: CustomRoleData,
 ) {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return null;
 
-  const booster = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  }).first();
+  const booster = await findBoosterWithRole(userId, guild.id);
   if (!booster) return null;
 
   if (discordRoleId === null) {
-    await db.orm.public.CustomRole.where({ boosterId: booster.id }).delete();
+    await db
+      .delete(customRoles)
+      .where(eq(customRoles.boosterId, booster.id))
+      .run();
     return null;
   }
 
   const name = data?.name?.trim() ?? "";
 
-  return upsertOnUniqueIndex(db.orm.public.CustomRole, {
-    create: {
-      boosterId: booster.id,
-      discordRoleId,
-      name,
-      ...(data?.color ? { color: data.color } : {}),
-      ...(data?.gradientColor ? { gradientColor: data.gradientColor } : {}),
-      ...(data?.holographic !== undefined && data.holographic
-        ? { holographic: true }
-        : {}),
-      ...(data?.icon ? { icon: data.icon } : {}),
-    },
-    update: {
-      discordRoleId,
-      ...(name ? { name } : {}),
-      ...(data?.color !== undefined ? { color: data.color } : {}),
-      ...(data?.gradientColor !== undefined
-        ? { gradientColor: data.gradientColor }
-        : {}),
-      ...(data?.holographic !== undefined && data.holographic !== null
-        ? { holographic: data.holographic }
-        : {}),
-      ...(data?.icon !== undefined ? { icon: data.icon } : {}),
-    },
-    conflictOn: { boosterId: booster.id },
-  });
+  const createValues: typeof customRoles.$inferInsert = {
+    boosterId: booster.id,
+    discordRoleId,
+    name,
+    ...(data?.color ? { color: data.color } : {}),
+    ...(data?.gradientColor ? { gradientColor: data.gradientColor } : {}),
+    ...(data?.holographic ? { holographic: true } : {}),
+    ...(data?.icon ? { icon: data.icon } : {}),
+  };
+
+  const updateValues: Partial<typeof customRoles.$inferInsert> = {
+    discordRoleId,
+    ...(name ? { name } : {}),
+    ...(data?.color !== undefined ? { color: data.color } : {}),
+    ...(data?.gradientColor !== undefined
+      ? { gradientColor: data.gradientColor }
+      : {}),
+    ...(data?.holographic !== undefined && data.holographic !== null
+      ? { holographic: data.holographic }
+      : {}),
+    ...(data?.icon !== undefined ? { icon: data.icon } : {}),
+  };
+
+  return db
+    .insert(customRoles)
+    .values(createValues)
+    .onConflictDoUpdate({
+      target: customRoles.boosterId,
+      set: updateValues,
+    })
+    .returning()
+    .get();
 }
 
-export async function getCustomRole(userId: string, guildDiscordId: string) {
-  const guild = await db.orm.public.Guild.where({
-    discordId: guildDiscordId,
-  }).first();
+export async function getCustomRole(
+  userId: string,
+  guildDiscordId: string,
+) {
+  const guild = await findGuildByDiscordId(guildDiscordId);
   if (!guild) return null;
 
-  const booster = await db.orm.public.Booster.where({
-    userId,
-    guildId: guild.id,
-  })
-    .include("customRole")
-    .first();
+  const booster = await findBoosterWithRole(userId, guild.id);
 
   return booster?.customRole ?? null;
 }

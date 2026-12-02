@@ -2,9 +2,10 @@ import {
   Client,
   Guild,
 } from "discord.js";
-import { db } from "../prisma/db.js";
+import { and, eq, isNotNull, lte } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { customRoles } from "../db/schema.js";
 import { logger } from "../libs/logger.js";
-import { nowTimestampString } from "../libs/timestamps.js";
 import {
   getActiveBoosters,
   scheduleCustomRoleDeletionAfterGrace,
@@ -17,12 +18,13 @@ type BoostersWithRole = Awaited<ReturnType<typeof getActiveBoosters>>;
 type BoosterWithRole = BoostersWithRole[number];
 
 export async function processDueCustomRoleDeletions(client: Client): Promise<void> {
-  const now = nowTimestampString();
-  const due = await db.orm.public.CustomRole.where((cr) =>
-    cr.deleteScheduledAt.lte(now)
-  )
-    .include("booster", (booster) => booster.include("guild"))
-    .all();
+  const due = await db.query.customRoles.findMany({
+    where: and(
+      isNotNull(customRoles.deleteScheduledAt),
+      lte(customRoles.deleteScheduledAt, new Date()),
+    ),
+    with: { booster: { with: { guild: true } } },
+  });
 
   for (const cr of due) {
     const booster = cr.booster;
@@ -48,7 +50,7 @@ export async function processDueCustomRoleDeletions(client: Client): Promise<voi
           ],
         });
       }
-      await db.orm.public.CustomRole.where({ id: cr.id }).delete();
+      await db.delete(customRoles).where(eq(customRoles.id, cr.id)).run();
     } catch (err) {
       logger.error(`Custom role cleanup failed for ${cr.id}: ${String(err)}`);
     }

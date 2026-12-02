@@ -20,7 +20,9 @@ import {
 } from "../services/roleService.js";
 import { auditLog } from "../services/auditService.js";
 import { logger } from "../libs/logger.js";
-import { db } from "../prisma/db.js";
+import { eq } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { guildSettings } from "../db/schema.js";
 import { DiscordClient } from "../base/types/discord.js";
 import { SystemColors } from "../libs/colors.js";
 import { Embed, Accent } from "../base/functions/embed.js";
@@ -68,7 +70,9 @@ export default {
 };
 
 async function getGuildSettings(guildId: string) {
-  return db.orm.public.GuildSetting.where({ gid: guildId }).first();
+  return db.query.guildSettings.findFirst({
+    where: eq(guildSettings.gid, guildId),
+  });
 }
 async function safeSend(
   channel: TextChannel | undefined,

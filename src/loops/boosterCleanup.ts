@@ -1,8 +1,10 @@
-import { db } from "../prisma/db.js"
+import { lt } from "drizzle-orm"
+import { db } from "../db/index.js"
+import { boosters } from "../db/schema.js"
 
 export default {
   schedule: "*/30 * * * *", // every 30 minutes
   async execute() {
-    await db.orm.public.Booster.where((b) => b.boostCounts.lt(1)).deleteAll()
-  }
+    await db.delete(boosters).where(lt(boosters.boostCounts, 1)).run()
+  },
 }
